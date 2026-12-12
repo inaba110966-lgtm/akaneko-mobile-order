@@ -1,0 +1,14 @@
+{
+  "name": "akaneko-mobile-order",
+  "private": true,
+  "workspaces": ["packages/*", "infra"],
+  "scripts": {
+    "dev": "npm run dev -w @mo/backend & npm run dev -w @mo/frontend",
+    "dev:api": "npm run dev -w @mo/backend",
+    "dev:web": "npm run dev -w @mo/frontend",
+    "build": "npm run build -w @mo/frontend",
+    "typecheck": "npm run typecheck -w @mo/backend && npm run typecheck -w @mo/frontend && npm run typecheck -w @mo/infra",
+    "test": "npm test -w @mo/backend",
+    "deploy": "npm run build && npm run deploy -w @mo/infra"
+  }
+}
