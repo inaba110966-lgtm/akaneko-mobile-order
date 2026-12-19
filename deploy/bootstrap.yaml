@@ -1,0 +1,157 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  モバイルオーダーのデプロイ用スタック。
+  CodeBuild が GitHub のリポジトリを取得し、AWS CDK でアプリ本体（CloudFront / Lambda / DynamoDB など）を作成します。
+  AWS コンソールだけで完結します（ターミナル不要）。
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: "ソースコード（GitHub）" }
+        Parameters: [RepositoryUrl, Branch]
+      - Label: { default: "アプリの設定" }
+        Parameters: [AnthropicApiKey, AdminPassword, AnthropicModel, AppStackName]
+    ParameterLabels:
+      RepositoryUrl: { default: "GitHub リポジトリの URL" }
+      Branch: { default: "ブランチ" }
+      AnthropicApiKey: { default: "LLM（Anthropic）の API キー" }
+      AdminPassword: { default: "管理画面のパスワード" }
+      AnthropicModel: { default: "使用するモデル" }
+      AppStackName: { default: "アプリのスタック名" }
+
+Parameters:
+  RepositoryUrl:
+    Type: String
+    Default: https://github.com/inaba110966-lgtm/akaneko-mobile-order
+    Description: アプリのソースコードがある GitHub リポジトリ
+  Branch:
+    Type: String
+    Default: claude/adoring-curie-p01wwk
+    Description: デプロイするブランチ。main に取り込んだ後は main に変更してください。
+  AnthropicApiKey:
+    Type: String
+    NoEcho: true
+    MinLength: 10
+    Description: メニュー写真の読み取り・イラスト生成に使う API キー（sk-ant-... ）。Secrets Manager に保存されます。
+  AdminPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    Description: 管理画面にログインするパスワード（8文字以上）。Secrets Manager に保存されます。
+  AnthropicModel:
+    Type: String
+    Default: claude-opus-5-5
+    Description: 写真読み取り・イラスト生成に使う Claude のモデル ID
+  AppStackName:
+    Type: String
+    Default: MobileOrder
+    AllowedPattern: "[A-Za-z][A-Za-z0-9-]*"
+    Description: アプリ本体の CloudFormation スタック名（デプロイ後に作成されます）
+
+Resources:
+  # ---- アプリが使うシークレット（入力フォームの値を保存） ----
+  LlmApiKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Anthropic API key for the mobile order app
+      SecretString: !Ref AnthropicApiKey
+
+  AdminPasswordSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Admin password for the mobile order app
+      SecretString: !Ref AdminPassword
+
+  # ---- GitHub との接続（作成後、コンソールで承認が必要） ----
+  GitHubConnection:
+    Type: AWS::CodeConnections::Connection
+    Properties:
+      ConnectionName: !Sub "${AWS::StackName}-github"
+      ProviderType: GitHub
+
+  # ---- デプロイを実行する CodeBuild ----
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+      # CDK のブートストラップと、IAM ロールを含むアプリのデプロイに必要なため管理者権限を付けています。
+      # デプロイ後に再デプロイが不要なら、このスタックごと削除しても、アプリ本体は残ります。
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AdministratorAccess
+
+  BuildLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+
+  DeployProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub "${AWS::StackName}-deploy"
+      Description: モバイルオーダーを AWS CDK でデプロイします
+      SourceVersion: !Ref Branch
+      ServiceRole: !GetAtt BuildRole.Arn
+      TimeoutInMinutes: 40
+      Artifacts: { Type: NO_ARTIFACTS }
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Ref BuildLogs
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_MEDIUM
+        Image: aws/codebuild/standard:7.0
+        EnvironmentVariables:
+          - { Name: APP_STACK_NAME, Value: !Ref AppStackName }
+          - { Name: ANTHROPIC_MODEL, Value: !Ref AnthropicModel }
+          - { Name: LLM_API_KEY_SECRET_ARN, Value: !Ref LlmApiKeySecret }
+          - { Name: ADMIN_PASSWORD_SECRET_ARN, Value: !Ref AdminPasswordSecret }
+          - { Name: CDK_DEFAULT_REGION, Value: !Ref "AWS::Region" }
+          - { Name: CDK_DEFAULT_ACCOUNT, Value: !Ref "AWS::AccountId" }
+      Source:
+        Type: GITHUB
+        Location: !Ref RepositoryUrl
+        GitCloneDepth: 1
+        Auth:
+          Type: CODECONNECTIONS
+          Resource: !Ref GitHubConnection
+        BuildSpec: |
+          version: 0.2
+          phases:
+            install:
+              runtime-versions:
+                nodejs: 22
+              commands:
+                - npm ci
+            build:
+              commands:
+                - npm run build
+                - cd infra
+                - npx cdk bootstrap "aws://$CDK_DEFAULT_ACCOUNT/$CDK_DEFAULT_REGION"
+                - >-
+                  npx cdk deploy --require-approval never
+                  -c stackName="$APP_STACK_NAME"
+                  -c anthropicModel="$ANTHROPIC_MODEL"
+                  -c llmApiKeySecretArn="$LLM_API_KEY_SECRET_ARN"
+                  -c adminPasswordSecretArn="$ADMIN_PASSWORD_SECRET_ARN"
+                  --outputs-file /tmp/outputs.json
+            post_build:
+              commands:
+                - echo "===== デプロイ結果 ====="
+                - cat /tmp/outputs.json
+
+Outputs:
+  Step1ApproveGitHubConnection:
+    Description: 手順1 — ここを開き、「保留中の接続を更新」から GitHub と接続してください
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/codesuite/settings/connections?region=${AWS::Region}"
+  Step2StartBuild:
+    Description: 手順2 — ここを開いて「ビルドを開始」を押すとデプロイが始まります（10分ほど）
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/codesuite/codebuild/projects/${DeployProject}/history?region=${AWS::Region}"
+  Step3AppUrls:
+    Description: 手順3 — デプロイ完了後、ここの Outputs に管理画面とお客様画面の URL が出ます
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/cloudformation/home?region=${AWS::Region}#/stacks?filteringText=${AppStackName}"

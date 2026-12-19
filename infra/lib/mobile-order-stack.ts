@@ -53,16 +53,22 @@ export class MobileOrderStack extends cdk.Stack {
     });
 
     // ---- シークレット ----
-    // デプロイ後に `aws secretsmanager put-secret-value` で LLM の API キーを登録する
-    const llmApiKey = new secrets.Secret(this, "LlmApiKey", {
-      description: "Anthropic API key for menu photo reading",
-      secretStringValue: cdk.SecretValue.unsafePlainText("REPLACE_ME"),
-    });
-    // 管理画面のパスワード（自動生成。デプロイ後に取得 or 変更）
-    const adminPassword = new secrets.Secret(this, "AdminPassword", {
-      description: "Mobile order admin password",
-      generateSecretString: { passwordLength: 16, excludePunctuation: true },
-    });
+    // コンソールからのデプロイ（deploy/bootstrap.yaml）では、入力フォームの値で作成済みのシークレットを渡す。
+    // 渡されなかった場合はこのスタックで作る（LLM のキーはデプロイ後に Secrets Manager で登録する）。
+    const llmKeyArn = this.node.tryGetContext("llmApiKeySecretArn") as string | undefined;
+    const adminPwArn = this.node.tryGetContext("adminPasswordSecretArn") as string | undefined;
+    const llmApiKey: secrets.ISecret = llmKeyArn
+      ? secrets.Secret.fromSecretCompleteArn(this, "LlmApiKey", llmKeyArn)
+      : new secrets.Secret(this, "LlmApiKey", {
+          description: "Anthropic API key for menu photo reading",
+          secretStringValue: cdk.SecretValue.unsafePlainText("REPLACE_ME"),
+        });
+    const adminPassword: secrets.ISecret = adminPwArn
+      ? secrets.Secret.fromSecretCompleteArn(this, "AdminPassword", adminPwArn)
+      : new secrets.Secret(this, "AdminPassword", {
+          description: "Mobile order admin password",
+          generateSecretString: { passwordLength: 16, excludePunctuation: true },
+        });
 
     // ---- API ----
     const fn = new nodejs.NodejsFunction(this, "Api", {
