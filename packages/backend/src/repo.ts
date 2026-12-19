@@ -6,6 +6,8 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   storeName: "あかねこ",
   ordersPaused: false,
   autoApplyRecommend: true,
+  illustrationStyleKeys: [],
+  illustrationStyleNote: "",
 };
 
 /** データストアの抽象。本番は DynamoDB、ローカルは JSON ファイル。 */

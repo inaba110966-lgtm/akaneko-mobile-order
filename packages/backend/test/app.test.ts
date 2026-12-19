@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DraftItem, ImportJob, MenuItem, Order, PublicMenu, RecommendResultItem, Table } from "@mo/shared";
+import { sanitizeSvg } from "../src/svg.js";
 import { createApp } from "../src/app.js";
 import type { AppContext } from "../src/context.js";
 import { processJob } from "../src/jobs.js";
@@ -25,6 +26,7 @@ function setup(reader: Partial<MenuReader> = {}) {
     reader: {
       readMenu: async () => [],
       readRecommend: async () => [],
+      drawIllustration: async () => "",
       ...reader,
     },
     adminPassword: "pw",
@@ -47,6 +49,9 @@ function setup(reader: Partial<MenuReader> = {}) {
   };
   return { ctx, call, login };
 }
+
+const GOOD_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="999"><defs><radialGradient id="g"><stop offset="0" stop-color="#fa0"/></radialGradient></defs><g><circle cx="200" cy="200" r="150" fill="url(#g)" stroke="#432" stroke-width="8"/><path d="M50 50 L350 350 Q200 100 50 50 Z" fill="#c33"/><rect x="10" y="10" width="40" height="40" fill="#eee"/></g></svg>';
 
 const JPEG = `data:image/jpeg;base64,${Buffer.from("fake").toString("base64")}`;
 
@@ -155,4 +160,53 @@ test("自動反映オフのときは確認後に反映", async () => {
   assert.equal((await ctx.repo.listItems()).length, 0);
   await call("POST", "/admin/recommend/apply", { items: done.recommendItems, jobId: job.id });
   assert.equal((await ctx.repo.listItems())[0]!.name, "おでん");
+});
+
+test("SVGサニタイズ: スクリプト・外部参照・イベント属性を取り除く", () => {
+  const evil = GOOD_SVG.replace(
+    "<g>",
+    `<g onclick="alert(1)"><script>alert(1)</script><image href="https://evil.example/x.png"/><foreignObject><div>x</div></foreignObject><text>hi</text><use href="#g"/><circle cx="1" cy="1" r="1" fill="url(https://evil.example/a)" style="x:y"/>`,
+  );
+  const out = sanitizeSvg(`前置き\n\`\`\`svg\n${evil}\n\`\`\``);
+  assert.match(out, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  for (const bad of ["script", "onclick", "image", "foreignObject", "<text", "<use", "evil.example", "style=", 'width="999"', "hi"]) {
+    assert.equal(out.includes(bad), false, `${bad} が残っている`);
+  }
+  assert.ok(out.includes('fill="url(#g)"'), "内部参照の url(#id) は残す");
+  assert.ok(out.endsWith("</svg>"));
+  assert.throws(() => sanitizeSvg("<p>no svg</p>"));
+  assert.throws(() => sanitizeSvg('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'));
+});
+
+test("写真のない商品のイラスト生成（画風サンプルをLLMに渡す）", async () => {
+  let seen: { styles: number; note: string; name: string } | undefined;
+  const { ctx, call, login } = setup({
+    drawIllustration: async (req, styles, note) => {
+      seen = { styles: styles.length, note, name: req.name };
+      return GOOD_SVG;
+    },
+  });
+  await login();
+  const sample = (await call<{ key: string }>("POST", "/admin/images", { dataUrl: JPEG })).json;
+  const saved = await call("PUT", "/admin/settings", {
+    storeName: "テスト",
+    ordersPaused: false,
+    autoApplyRecommend: true,
+    illustrationStyleKeys: [sample.key],
+    illustrationStyleNote: "水彩風",
+  });
+  assert.equal(saved.status, 200);
+
+  const job = (await call<ImportJob>("POST", "/admin/illustration-jobs", { name: "親子丼", description: "", categoryName: "ご飯" })).json;
+  const done = (await call<ImportJob>("GET", `/admin/import-jobs/${job.id}`)).json;
+  assert.equal(done.status, "done");
+  assert.deepEqual(seen, { styles: 1, note: "水彩風", name: "親子丼" });
+  assert.match(done.illustrationKey!, /^illustrations\/\d{8}\/\w+\.svg$/);
+  const stored = await ctx.storage.get(done.illustrationKey!);
+  assert.ok(stored.data.toString().startsWith("<svg"));
+
+  // LLM が SVG でないものを返したらジョブはエラー
+  ctx.reader.drawIllustration = async () => "すみません、描けません";
+  const bad = (await call<ImportJob>("POST", "/admin/illustration-jobs", { name: "x" })).json;
+  assert.equal((await call<ImportJob>("GET", `/admin/import-jobs/${bad.id}`)).json.status, "error");
 });

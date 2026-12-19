@@ -163,6 +163,8 @@ export function createApp(ctx: AppContext) {
         storeName: z.string().trim().min(1).max(50),
         ordersPaused: z.boolean(),
         autoApplyRecommend: z.boolean(),
+        illustrationStyleKeys: z.array(z.string()).max(3).default([]),
+        illustrationStyleNote: z.string().max(200).default(""),
       }),
     );
     const s: StoreSettings = input;
@@ -256,6 +258,32 @@ export function createApp(ctx: AppContext) {
       id: newId(),
       type: input.type,
       imageKeys: input.imageKeys,
+      status: "queued",
+      createdAt: now,
+      updatedAt: now,
+      ttl: Math.floor(Date.now() / 1000) + 7 * 86400,
+    };
+    await ctx.repo.putJob(job);
+    await ctx.dispatchJob(job.id);
+    return c.json(job, 202);
+  });
+
+  // イラスト生成（写真のない商品用）
+  app.post("/admin/illustration-jobs", async (c) => {
+    const input = await body(
+      c,
+      z.object({
+        name: z.string().trim().min(1).max(100),
+        description: z.string().max(500).default(""),
+        categoryName: z.string().max(50).default(""),
+      }),
+    );
+    const now = nowIso();
+    const job: ImportJob = {
+      id: newId(),
+      type: "illustration",
+      imageKeys: [],
+      illustrationRequest: input,
       status: "queued",
       createdAt: now,
       updatedAt: now,

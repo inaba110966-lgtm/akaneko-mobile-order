@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Category, MenuItem } from "@mo/shared";
+import type { Category, ImportJob, MenuItem } from "@mo/shared";
 import { api, imageUrl, yen } from "../api";
 import { resizeImage } from "../image";
 import { useToast } from "./hooks";
@@ -193,6 +193,26 @@ function ItemDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const set = (p: Partial<MenuItem>) => setF((x) => ({ ...x, ...p }));
+  const [gen, setGen] = useState<{ phase: "idle" | "drawing" | "preview"; key?: string; error?: string }>({ phase: "idle" });
+
+  const draw = async () => {
+    setGen({ phase: "drawing" });
+    try {
+      let job = await api<ImportJob>("POST", "/admin/illustration-jobs", {
+        name: f.name,
+        description: f.description ?? "",
+        categoryName: categories.find((c) => c.id === f.categoryId)?.name ?? "",
+      });
+      while (job.status === "queued" || job.status === "running") {
+        await new Promise((r) => setTimeout(r, 2000));
+        job = await api<ImportJob>("GET", `/admin/import-jobs/${job.id}`);
+      }
+      if (job.status === "error" || !job.illustrationKey) throw new Error(job.error ?? "イラストを作れませんでした");
+      setGen({ phase: "preview", key: job.illustrationKey });
+    } catch (e) {
+      setGen({ phase: "idle", error: e instanceof Error ? e.message : String(e) });
+    }
+  };
 
   const upload = async (file: File) => {
     setBusy(true);
@@ -279,6 +299,41 @@ function ItemDialog({
               </label>
             </div>
           </div>
+        </div>
+        <div className="stack" style={{ gap: 8 }}>
+          {gen.phase === "preview" ? (
+            <div className="row" style={{ alignItems: "flex-start" }}>
+              <img className="thumb" style={{ width: 128, height: 128 }} src={imageUrl(gen.key)} alt="生成されたイラスト" />
+              <div className="stack" style={{ gap: 6 }}>
+                <b>イラストができました</b>
+                <button
+                  className="btn primary small"
+                  onClick={() => (set({ imageKey: gen.key }), setGen({ phase: "idle" }))}
+                >
+                  この絵を使う
+                </button>
+                <button className="btn small" onClick={draw}>
+                  描き直す
+                </button>
+                <button className="btn ghost small" onClick={() => setGen({ phase: "idle" })}>
+                  やめる
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="row">
+              <button className="btn small" disabled={!f.name?.trim() || gen.phase === "drawing" || busy} onClick={draw}>
+                ✨ {f.imageKey ? "イラストを作り直す" : "写真がないので、イラストを作る"}
+              </button>
+              {gen.phase === "drawing" && (
+                <>
+                  <div className="spinner" />
+                  <span className="muted">描いています（30秒ほど）…</span>
+                </>
+              )}
+            </div>
+          )}
+          {gen.error && <p className="error" style={{ margin: 0 }}>{gen.error}</p>}
         </div>
         <label className="field">
           説明

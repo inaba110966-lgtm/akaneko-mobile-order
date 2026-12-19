@@ -6,6 +6,10 @@ export interface StoreSettings {
   ordersPaused: boolean;
   /** おすすめ写真の読み取り結果を確認なしで即反映する */
   autoApplyRecommend: boolean;
+  /** イラスト生成の画風サンプル（アップロード済み画像のキー、最大3枚） */
+  illustrationStyleKeys: string[];
+  /** イラストの画風についての補足（例: 「やわらかい水彩風」） */
+  illustrationStyleNote: string;
 }
 
 export interface Category {
@@ -80,7 +84,7 @@ export interface RecommendResultItem {
   matchedItemId: string | null;
 }
 
-export type JobType = "menu" | "recommend";
+export type JobType = "menu" | "recommend" | "illustration";
 export type JobStatus = "queued" | "running" | "done" | "error";
 
 export interface ImportJob {
@@ -95,6 +99,10 @@ export interface ImportJob {
   recommendItems?: RecommendResultItem[];
   /** recommend: すでに反映済みか */
   applied?: boolean;
+  /** illustration: 描く対象 */
+  illustrationRequest?: IllustrationRequest;
+  /** illustration: 生成された SVG の保存キー */
+  illustrationKey?: string;
   createdAt: string;
   updatedAt: string;
   ttl?: number;
@@ -106,4 +114,10 @@ export interface PublicMenu {
   ordersPaused: boolean;
   categories: Category[];
   items: MenuItem[];
+}
+
+export interface IllustrationRequest {
+  name: string;
+  description: string;
+  categoryName: string;
 }

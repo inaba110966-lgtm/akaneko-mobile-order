@@ -53,6 +53,7 @@ export class S3Storage implements Storage {
 }
 
 export function contentTypeOf(key: string): string {
+  if (key.endsWith(".svg")) return "image/svg+xml";
   if (key.endsWith(".png")) return "image/png";
   if (key.endsWith(".webp")) return "image/webp";
   if (key.endsWith(".gif")) return "image/gif";

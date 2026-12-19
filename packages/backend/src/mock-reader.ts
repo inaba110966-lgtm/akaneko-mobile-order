@@ -1,9 +1,15 @@
-import type { DraftItem, MenuItem, RecommendResultItem } from "@mo/shared";
+import type { DraftItem, IllustrationRequest, MenuItem, RecommendResultItem } from "@mo/shared";
 import type { MenuReader } from "./llm.js";
 import { normalizeName } from "./util.js";
 
 /** MOCK_LLM=1 のときに使う、APIキーなしで画面を試すための読み取り結果 */
 export class MockMenuReader implements MenuReader {
+  async drawIllustration(req: IllustrationRequest): Promise<string> {
+    await new Promise((r) => setTimeout(r, 1500));
+    const hue = [...req.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 0);
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><rect x="20" y="20" width="360" height="360" rx="40" fill="hsl(${hue} 70% 92%)"/><ellipse cx="200" cy="250" rx="140" ry="40" fill="#fff" stroke="#8a6d4b" stroke-width="6"/><path d="M90 240 Q200 90 310 240 Z" fill="hsl(${hue} 65% 55%)" stroke="#5a3d1e" stroke-width="6"/><circle cx="160" cy="210" r="14" fill="hsl(${(hue + 40) % 360} 80% 70%)"/><circle cx="230" cy="190" r="10" fill="hsl(${(hue + 80) % 360} 80% 70%)"/></svg>`;
+  }
+
   async readMenu(): Promise<DraftItem[]> {
     await new Promise((r) => setTimeout(r, 1500));
     return [

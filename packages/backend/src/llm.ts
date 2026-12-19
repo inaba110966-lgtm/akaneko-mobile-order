@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import * as z from "zod/v4";
-import type { DraftItem, MenuItem, RecommendResultItem } from "@mo/shared";
+import type { DraftItem, IllustrationRequest, MenuItem, RecommendResultItem } from "@mo/shared";
 
 export interface ImageInput {
   data: Buffer;
@@ -12,6 +12,8 @@ export interface ImageInput {
 export interface MenuReader {
   readMenu(images: ImageInput[], existingCategories: string[]): Promise<DraftItem[]>;
   readRecommend(images: ImageInput[], existingItems: MenuItem[]): Promise<RecommendResultItem[]>;
+  /** 画風サンプル（なくてもよい）に合わせて、メニューのイラストを SVG で描く */
+  drawIllustration(req: IllustrationRequest, styleImages: ImageInput[], styleNote: string): Promise<string>;
 }
 
 const MODEL = process.env.ANTHROPIC_MODEL ?? "claude-opus-5-5";
@@ -60,6 +62,24 @@ const RECOMMEND_PROMPT = `あなたは飲食店の「本日のおすすめ」を
   ただし「本マグロ刺し」と既存「マグロ刺し」のように内容が違いうるものは、価格も参考に判断する。
 - comment には写真に書かれている推しポイント（「旬！」「数量限定」等）を短く入れる。なければ空文字。`;
 
+const IllustrationSchema = z.object({
+  svg: z.string().describe("完成した SVG 全体（<svg ...> から </svg> まで）"),
+});
+
+const ILLUSTRATION_PROMPT = `あなたは飲食店のメニュー用イラストを描くイラストレーターです。
+指定された料理・飲み物を、SVG のコードで1枚のイラストとして描いてください。
+
+画風:
+- 画像が添付されている場合は、それが「画風のサンプル」です。線の太さ・輪郭線の有無・色使い・影や質感・デフォルメの度合いをよく観察し、同じテイストで描く。サンプルの題材そのものは描かない。
+- 画像がない場合は、あたたかい色合いのシンプルでかわいいフラットイラストにする。
+
+SVG のルール:
+- viewBox="0 0 400 400" の正方形。料理を中央に大きく、器やグラスも含めて描く。背景は淡い単色の円か角丸四角にする。
+- 使ってよい要素は svg, g, path, circle, ellipse, rect, line, polyline, polygon, defs, linearGradient, radialGradient, stop, clipPath のみ。
+- 文字(text)・画像(image)・フィルター・スクリプト・外部参照は使わない（使っても取り除かれる）。
+- 見て何の料理かすぐ分かること。料理名・説明・カテゴリから、実際の見た目（食材、色、盛り付け、器）を具体的に思い浮かべて描く。
+- 図形は意味のある単位で <g> にまとめ、path は滑らかな曲線にする。`;
+
 export class ClaudeMenuReader implements MenuReader {
   private client: Anthropic;
 
@@ -78,6 +98,7 @@ export class ClaudeMenuReader implements MenuReader {
     schema: T,
     system: string,
     content: Anthropic.Beta.BetaContentBlockParam[],
+    effort: "medium" | "high" = "medium",
   ): Promise<z.infer<T>> {
     const res = await this.client.beta.messages
       .parse({
@@ -85,7 +106,7 @@ export class ClaudeMenuReader implements MenuReader {
       max_tokens: 16000,
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
-      output_config: { effort: "medium", format: betaZodOutputFormat(schema) },
+      output_config: { effort, format: betaZodOutputFormat(schema) },
       system,
       messages: [{ role: "user", content }],
       })
@@ -102,6 +123,30 @@ export class ClaudeMenuReader implements MenuReader {
       throw new Error("写真の読み取り結果を解析できませんでした");
     }
     return res.parsed_output as z.infer<T>;
+  }
+
+  async drawIllustration(req: IllustrationRequest, styleImages: ImageInput[], styleNote: string): Promise<string> {
+    const out = await this.parse(
+      IllustrationSchema,
+      ILLUSTRATION_PROMPT,
+      [
+        ...this.imageBlocks(styleImages),
+        {
+          type: "text",
+          text: [
+            styleImages.length ? `上の${styleImages.length}枚が画風のサンプルです。` : "画風のサンプルはありません。",
+            styleNote ? `画風の補足: ${styleNote}` : "",
+            `描く料理: ${req.name}`,
+            req.categoryName ? `カテゴリ: ${req.categoryName}` : "",
+            req.description ? `説明: ${req.description}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        },
+      ],
+      "high",
+    );
+    return out.svg;
   }
 
   async readMenu(images: ImageInput[], existingCategories: string[]): Promise<DraftItem[]> {
